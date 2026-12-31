@@ -432,6 +432,13 @@ impl Machine {
         self.went = if action == 2 { ms } else { 0 };
         crate::fw::input::inject(&mut self.vm, InputEv { action, x, y, time: now as i64, key: 0, meta: 0 });
     }
+    /// Extra finger for multi-touch gestures (e.g. pinch-to-zoom from the host). `id` is 1, 2, ... (0 is the mouse).
+    pub fn finger(&mut self, id: i32, action: i32, x: f32, y: f32) {
+        let now = self.vm.host.now();
+        if action == 0 { wake(&mut self.vm, now); }
+        self.vm.ext.fw.pulse.hand = now;
+        crate::fw::input::inject(&mut self.vm, InputEv { action, x, y, time: now as i64, key: 0, meta: id });
+    }
     /// The wheel of a mouse was turned over this point, or two fingers moved on a touchpad: go on by so much. `notch`: it comes in big steps.
     pub fn wheel(&mut self, x: f32, y: f32, dx: f32, dy: f32, notch: bool) {
         let now = self.vm.host.now();

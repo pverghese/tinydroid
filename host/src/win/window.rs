@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 /// What the window wants from the program
 #[derive(Debug, Clone, PartialEq)]
 pub enum Ask { Install(String), Say(String), /* an address from the browser */ Link(String), Net, Fps(u32), /* hold it another way */ Turn, /* count pictures */ Meter, /* fill the monitor */ Full(bool), Game(&'static str), Close }
-enum In { Touch(i32, f32, f32), /* where the mouse is, how far to go, whether that is a notch of a wheel */ Wheel(f32, f32, f32, f32, bool), /* down or up, code, shift and the like */ Key(bool, i32, i32), Text(String), /* what an input method is working on */ Half(String) }
+enum In { Touch(i32, f32, f32), /* extra finger for pinch-to-zoom: id, action, x, y */ Finger(i32, i32, f32, f32), /* where the mouse is, how far to go, whether that is a notch of a wheel */ Wheel(f32, f32, f32, f32, bool), /* down or up, code, shift and the like */ Key(bool, i32, i32), Text(String), /* what an input method is working on */ Half(String) }
 struct State {
     wnd: H, tick: H, dev: (i32, i32), dots: i32, bar: i32, client: (i32, i32), at: Rect,
     input: Vec<In>, asks: Vec<Ask>, down: bool, hover: i32, press: i32, high: u16,
@@ -30,12 +30,15 @@ struct State {
     /// keys that are down, whether somebody writes text, whether the character of the last key is not wanted
     /* which keys are down, and what each went down as */ held: Vec<(usize, i32)>, /* an input method works on something; where its list of words belongs, in points of the device */ half: bool, caret: [i32; 4], typing: bool, mute: bool,
     game: bool, how: u8, /* when the mouse has moved last and where, and whether one sees it */ mouse: (i32, i32), moved: Option<Instant>, gone: bool,
+    /// active Ctrl+wheel pinch gesture: center (x, y), half-spread r, last wheel event time
+    pinch: Option<(f32, f32, f32, Instant)>,
 }
 static mut S: State = State {
     wnd: 0, tick: 0, dev: (0, 0), dots: 320, bar: 44, client: (0, 0), at: Rect { l: 0, t: 0, r: 0, b: 0 }, input: Vec::new(), asks: Vec::new(), down: false, hover: -1, press: -1, high: 0,
     whole: false, need: None, came: None, alone: None, parts: carry::Parts::NONE, again: Rect { l: 0, t: 0, r: 0, b: 0 }, when: 0, about: true,
     net: true, fps: 0, shown: false, old: 0, font: 0, leaving: false, modal: false, busy: false, turn: None, helper: 0, first: None, drawn: false, next: 0, place: Rect { l: 0, t: 0, r: 0, b: 0 },
     big: false, wish: false, up: false, back: Rect { l: 0, t: 0, r: 0, b: 0 }, later: None, zoom: 1., wide: false, askew: false, held: Vec::new(), half: false, caret: [0; 4], typing: false, mute: false, game: false, how: 0, mouse: (0, 0), moved: None, gone: false,
+    pinch: None,
 };
 #[allow(static_mut_refs)]
 fn s() -> &'static mut State { unsafe { &mut S } }
@@ -400,7 +403,15 @@ fn point(x: i32, y: i32) -> (f32, f32) { let t = s(); let a = t.at; ((x - a.l) a
 fn meta() -> i32 { let d = |k| unsafe { GetKeyState(k) < 0 }; (if d(0x10) { 0x41 } else { 0 }) | (if d(0x11) { 0x3000 } else { 0 }) | if unsafe { GetKeyState(0x14) } & 1 != 0 { 0x10_0000 } else { 0 } }
 fn key(c: i32) { let m = meta(); let i = &mut s().input; i.push(In::Key(true, c, m)); i.push(In::Key(false, c, m)); }
 /// Nothing is held down any more: somebody else gets the keys.
-fn release() { let t = s(); for (_, c) in std::mem::take(&mut t.held) { t.input.push(In::Key(false, c, 0)); } }
+fn end_pinch(t: &mut State) {
+    if let Some((cx, cy, r, _)) = t.pinch.take() {
+        let w = t.dev.0.max(2) as f32;
+        let (x1, x2) = ((cx - r).clamp(1., w - 1.), (cx + r).clamp(1., w - 1.));
+        t.input.push(In::Finger(2, 1, x2, cy));
+        t.input.push(In::Finger(1, 1, x1, cy));
+    }
+}
+fn release() { let t = s(); end_pinch(t); for (_, c) in std::mem::take(&mut t.held) { t.input.push(In::Key(false, c, 0)); } }
 /// Which key of the keyboard this is. What it stands for may be something else when it comes up: with Shift on the number pad, or when somebody writes text by then. (Programs that press keys do not always say which one)
 fn which(a: usize, b: isize) -> usize { let k = b as usize >> 16 & 0x1ff; if k & 0xff != 0 { k } else { 0x200 | a } }
 /// The number that a key has in Android. Those with characters on them are keys only when nobody writes text.
@@ -472,6 +483,7 @@ unsafe extern "system" fn message(w: H, m: u32, a: usize, b: isize) -> isize {
         0x201 | 0x203 => {
             // who taps somewhere else is done with the word
             settle(true);
+            end_pinch(t);
             let i = button(at.0, at.1);
             SetCapture(w);
             if i >= 0 { t.press = i; return 0; }
@@ -511,12 +523,34 @@ unsafe extern "system" fn message(w: H, m: u32, a: usize, b: isize) -> isize {
         0x20 => { if t.gone && b as u16 == 1 { SetCursor(0); return 1; } }
         0x08 => { release(); return 0; }
         0x205 | 0x20c => { key(4); return if m == 0x20c { 1 } else { 0 }; }
-        // the wheel is a finger that drags (Wm.wheel); a touchpad sends the same in small steps, and to the side as well
+        // the wheel is a finger that drags (Wm.wheel); with Ctrl held it pinches with two fingers to zoom
         0x20a | 0x20e => {
             let mut p = Point { x: at.0, y: at.1 };
             ScreenToClient(w, &mut p);
             let ((x, y), n) = (point(p.x, p.y), (a >> 16) as i16);
             if t.down || x < 0. || y < 0. || x >= t.dev.0 as f32 || y >= t.dev.1 as f32 { return 0; }
+            if m == 0x20a && GetKeyState(0x11) < 0 && GetKeyState(0x12) >= 0 {
+                let (dw, dh) = (t.dev.0.max(2) as f32, t.dev.1.max(2) as f32);
+                let side = dw.min(dh);
+                let (min_r, max_r) = (side * 0.06, side * 0.48);
+                let step = n as f32 / 120.;
+                let now = Instant::now();
+                let (cx, cy, r) = match t.pinch {
+                    Some((cx, cy, r, _)) => (cx, cy, r),
+                    None => {
+                        let r0 = (if step >= 0. { side * 0.15 } else { side * 0.35 }).clamp(min_r, max_r);
+                        t.input.push(In::Finger(1, 0, (x - r0).clamp(1., dw - 1.), y));
+                        t.input.push(In::Finger(2, 0, (x + r0).clamp(1., dw - 1.), y));
+                        (x, y, r0)
+                    }
+                };
+                let r1 = (r * 1.18_f32.powf(step)).clamp(min_r, max_r);
+                t.pinch = Some((cx, cy, r1, now));
+                t.input.push(In::Finger(1, 2, (cx - r1).clamp(1., dw - 1.), cy));
+                t.input.push(In::Finger(2, 2, (cx + r1).clamp(1., dw - 1.), cy));
+                return 0;
+            }
+            end_pinch(t);
             let far = n as f32 / 120. * t.dev.0.min(t.dev.1) as f32 * 0.2;
             let (dx, dy) = if m == 0x20a { (0., far) } else { (-far, 0.) };
             if let Some(In::Wheel(_, _, u, v, _)) = t.input.last_mut() { *u += dx; *v += dy; } else { t.input.push(In::Wheel(x, y, dx, dy, n % 120 == 0)); }
@@ -636,7 +670,10 @@ pub fn pump(m: &mut Machine) {
         t.askew = false;
         unsafe { if !t.big && IsZoomed(t.wnd) == 0 && IsIconic(t.wnd) == 0 && (t.client.0 > t.client.1 - t.bar) != (t.dev.0 > t.dev.1) { let mut r = Rect::default(); GetWindowRect(t.wnd, &mut r); shape(r); } }
     }
-    for i in std::mem::take(&mut t.input) { match i { In::Touch(a, x, y) => m.touch(a, x, y), In::Wheel(x, y, dx, dy, n) => m.wheel(x, y, dx, dy, n), In::Key(d, c, k) => m.key(!d as i32, c, k), In::Text(x) => m.text(&x), In::Half(x) => m.compose(&x) } }
+    if let Some((_, _, _, last)) = t.pinch {
+        if last.elapsed() > Duration::from_millis(180) || unsafe { GetKeyState(0x11) >= 0 } { end_pinch(t); }
+    }
+    for i in std::mem::take(&mut t.input) { match i { In::Touch(a, x, y) => m.touch(a, x, y), In::Finger(id, a, x, y) => m.finger(id, a, x, y), In::Wheel(x, y, dx, dy, n) => m.wheel(x, y, dx, dy, n), In::Key(d, c, k) => m.key(!d as i32, c, k), In::Text(x) => m.text(&x), In::Half(x) => m.compose(&x) } }
     let r = std::mem::take(&mut t.again);
     if r.r > r.l { m.expose(IRect::new(r.l, r.t, r.r, r.b)); }
     if !t.shown {
