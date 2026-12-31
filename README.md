@@ -11,6 +11,9 @@
 > [!WARNING]
 > Tinydroid is not affiliated with any token, coin or crypto community. If anyone uses the name Tinydroid for one, it is not us. That includes the token on Solana.
 
+> [!NOTE]
+> This fork exists so Tinydroid can be built and run natively on **Windows ARM64** (`aarch64-pc-windows-msvc`). It runs without a JIT (interpreter only, since the JIT translators currently target x86-64) and also adds **Ctrl + mouse wheel** pinch-to-zoom on Windows. To build: `cargo build --release -p tinydroid --no-default-features` (or `--profile quick`), and point `--sys` at the `image/` folder from an upstream Windows release.
+
 **The same app on the same Android™ 11: 2,962 MB of RAM in Android Studio's emulator, 6 MB in Tinydroid.**
 
 Tinydroid runs Android apps without running a phone. There is no emulated computer, no kernel to boot and nothing to switch on in the BIOS. Start it, drag an APK into the window, and use the app.
