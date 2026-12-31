@@ -23,6 +23,7 @@ pub fn case(names: &[&str]) -> bool {
 }
 /// What does the processor say?
 pub fn guest() -> Option<String> {
+    #[cfg(target_arch = "x86_64")]
     if !super::kind().3 { return crate::real::played(|l| { let r = std::arch::x86_64::__cpuid(l); [r.eax, r.ebx, r.ecx, r.edx] }, true); }
     // on ARM the processor that this program sees is one that Windows plays, on every computer. But Windows itself says what it runs on (SystemHypervisorDetailInformation), with the same numbers
     let (f, mut h) = (far("ntdll.dll", c"NtQuerySystemInformation"), [0u32; 28]);

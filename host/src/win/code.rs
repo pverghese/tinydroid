@@ -1,6 +1,8 @@
 //! Memory for translated code on Windows (jit in the core), and what faults have to do with it.
 //! It needs nothing but the system, so that the example of the core can use this file, too.
+#[cfg(target_arch = "x86_64")]
 use tinydroid_core::a64::{jit, trap};
+#[cfg(target_arch = "x86_64")]
 use tinydroid_core::gl::jit::{provide as shaders, ROOM};
 #[link(name = "kernel32")]
 extern "system" {
@@ -27,6 +29,7 @@ fn drop_(a: usize, n: usize, all: bool) {
 }
 /// Reserve address space for `len` bytes of code, near `near` if there is room, and some more for shaders. Says why if the system
 /// does not want that.
+#[cfg(target_arch = "x86_64")]
 pub fn provide(len: usize, less: bool, near: usize) -> Result<(), &'static str> {
     unsafe {
         let all = len + ROOM;
@@ -49,10 +52,15 @@ pub fn provide(len: usize, less: bool, near: usize) -> Result<(), &'static str> 
 }
 /// Bytes of translated code: they are in pages that the system calls shared, but they are ours alone
 #[allow(dead_code)]
+#[cfg(target_arch = "x86_64")]
 pub fn held() -> usize { jit::held() + tinydroid_core::dj::held() }
+#[allow(dead_code)]
+#[cfg(not(target_arch = "x86_64"))]
+pub fn held() -> usize { 0 }
 /// Exceptions that native code of an app can cause: memory that is not there, and what the processor says about numbers
 pub fn ours(code: u32) -> bool { matches!(code, 0xc000_0005 | 0xc000_0006 | 0xc000_008d..=0xc000_0093 | 0xc000_02b4 | 0xc000_02b5) }
 /// A fault that is nobody's. True if execution goes on where somebody waits for it. `ctx` is a CONTEXT.
+#[cfg(target_arch = "x86_64")]
 pub unsafe fn resume(ctx: usize, a: usize) -> bool {
     let g = (ctx + 0x78) as *mut u64;
     let ip = (ctx + 0xf8) as *mut u64;
@@ -64,6 +72,8 @@ pub unsafe fn resume(ctx: usize, a: usize) -> bool {
     *fl = r.flags as u32;
     true
 }
+#[cfg(not(target_arch = "x86_64"))]
+pub unsafe fn resume(_ctx: usize, _a: usize) -> bool { false }
 /// The frame of `tinydroid_guard` (trap.rs in the core) is asked what to do about a fault in a library that did not help itself. 0: go on where the registers say now,
 /// 1: ask the next one
 #[no_mangle]
@@ -75,6 +85,7 @@ unsafe extern "system" fn tinydroid_fell(r: *const u32, _frame: usize, ctx: usiz
 }
 /// Take the faults of a program that has no handler of its own: tests and measuring
 #[allow(dead_code)]
+#[cfg(target_arch = "x86_64")]
 pub fn catch() {
     unsafe extern "system" fn fault(p: *mut [usize; 2]) -> i32 {
         let (r, c) = ((*p)[0], (*p)[1]);
@@ -97,6 +108,7 @@ fn ddrop(a: usize, n: usize, all: bool) {
 /// Address space behind the code that can run, which files get (`shelf`): nobody else may take it meanwhile
 static mut ROOM_: (usize, usize) = (0, 0);
 #[allow(dead_code)]
+#[cfg(target_arch = "x86_64")]
 pub fn java(len: usize, more: usize) -> Result<tinydroid_core::dj::Space, &'static str> {
     unsafe {
         let h = CreateFileMappingW(-1, 0, 0x40, 0, len as u32, 0);

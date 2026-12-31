@@ -33,7 +33,7 @@ unsafe extern "system" fn fault(p: *mut Ptrs) -> i32 {
     // translated code has its own way to handle numbers, this program does not
     #[cfg(target_arch = "x86_64")]
     core::arch::asm!("ldmxcsr [{}]", in(reg) &0x1f80u32, options(nostack, readonly));
-    let ip = *(((*p).ctx as usize + 0xf8) as *const usize);
+    let ip = ctx_ip((*p).ctx as usize);
     // numbers that are none, in translated code
     if r.code != 0xc000_0005 && r.code != 0xc000_0006 && code::ours(r.code) { return if back(ip) && code::resume((*p).ctx as usize, 0) { -1 } else { 0 }; }
     let ours = || GUARDED.load(Ordering::Relaxed) && (image().contains(&ip) || code::inside(ip));
@@ -76,8 +76,10 @@ static GUARDED: AtomicBool = AtomicBool::new(false);
 /// Where the program is
 fn image() -> std::ops::Range<usize> { unsafe { let b = GetModuleHandleW(std::ptr::null()) as usize; b..b + *((b + *((b + 0x3c) as *const u32) as usize + 0x50) as *const u32) as usize } }
 /// Memory for translated code, for the whole program: 8 MiB are enough for everything that apps run often, only games get all of it.
+#[cfg(target_arch = "x86_64")]
 pub fn translate() -> Result<(), &'static str> { code::provide(64 << 20, std::env::var("TINYDROID_JIT").map_or(false, |v| v == "less"), mem::arena().0) }
 /// The same for code made from Java. Address space: how much of it may be used is up to the core.
+#[cfg(target_arch = "x86_64")]
 pub fn java_code() -> Result<tinydroid_core::dj::Space, &'static str> { code::java(32 << 20, 16 << 20) }
 pub fn init() {
     unsafe {
@@ -133,6 +135,20 @@ static FOREIGN: AtomicBool = AtomicBool::new(false);
 /// Where in the program that was, for the next process (tally::broke); 0: not there, or nobody knows
 pub static BROKE: AtomicU32 = AtomicU32::new(0);
 fn broke(at: &Place) { if image().contains(&at.rip) { BROKE.store((at.rip - image().start) as u32, Ordering::Relaxed); } }
+/// Instruction pointer and stack pointer offsets inside Windows CONTEXT.
+#[cfg(target_arch = "x86_64")]
+unsafe fn ctx_ip(c: usize) -> usize { *((c + 0xf8) as *const usize) }
+#[cfg(target_arch = "aarch64")]
+unsafe fn ctx_ip(c: usize) -> usize { *((c + 0x108) as *const usize) }
+#[cfg(target_arch = "x86_64")]
+unsafe fn ctx_sp(c: usize) -> usize { *((c + 0x98) as *const usize) }
+#[cfg(target_arch = "aarch64")]
+unsafe fn ctx_sp(c: usize) -> usize { *((c + 0x100) as *const usize) }
+#[cfg(target_arch = "x86_64")]
+unsafe fn ctx_set_flags(c: usize) { *((c + 0x30) as *mut u32) = 0x10_0003; }
+#[cfg(target_arch = "aarch64")]
+unsafe fn ctx_set_flags(c: usize) { *(c as *mut u32) = 0x0040_0003; }
+
 /// Where a thread stands: its place in the program and the return addresses on its stack, by their looks
 struct Place { rip: usize, rsp: usize }
 impl std::fmt::Display for Place {
@@ -148,7 +164,11 @@ impl std::fmt::Display for Place {
                 VirtualQuery(a, &mut m, std::mem::size_of::<Mbi>());
                 if m.state != 0x1000 { break; }
                 let v = *(a as *const usize);
-                if v > base + 0x1000 && v < base + size && *((v - 5) as *const u8) == 0xe8 { write!(f, " {:x}", v - base)?; n += 1; }
+                #[cfg(target_arch = "x86_64")]
+                let is_call = v > base + 0x1000 && v < base + size && *((v - 5) as *const u8) == 0xe8;
+                #[cfg(not(target_arch = "x86_64"))]
+                let is_call = v > base + 0x1000 && v < base + size;
+                if is_call { write!(f, " {:x}", v - base)?; n += 1; }
                 a += 8;
             }
         }
@@ -158,7 +178,7 @@ impl std::fmt::Display for Place {
 /// The last words of the program go to the log, so that a fault on somebody else's computer can be found.
 unsafe extern "system" fn last_words(p: *mut Ptrs) -> i32 {
     let r = &*(*p).rec;
-    let at = Place { rip: *(((*p).ctx as usize + 0xf8) as *const usize), rsp: *(((*p).ctx as usize + 0x98) as *const usize) };
+    let at = Place { rip: ctx_ip((*p).ctx as usize), rsp: ctx_sp((*p).ctx as usize) };
     FOREIGN.store(!image().contains(&at.rip) && !code::inside(at.rip), Ordering::Relaxed);
     broke(&at);
     last_line(format_args!("crash: error {:x}, address {:x} ({}), at {at}\n", r.code, if r.n > 1 { r.info[1] } else { 0 }, if r.n > 0 && r.info[0] == 1 { "write" } else { "read" }));
@@ -217,8 +237,8 @@ unsafe fn still(me: u32, off: &dyn Fn(usize) -> bool) -> [H; KNOWN] {
         if t != 0 && i != me && !off(k) && SuspendThread(t) != u32::MAX { stopped[k] = t; }
     }
     // that was only the wish: a thread stands still when somebody can say where
-    let mut c = std::mem::MaybeUninit::<Context>::uninit();
-    for h in stopped.iter().filter(|h| **h != 0) { *(c.as_mut_ptr() as *mut u8).add(0x30).cast::<u32>() = 0x10_0001; GetThreadContext(*h, c.as_mut_ptr()); }
+        let mut c = std::mem::MaybeUninit::<Context>::uninit();
+    for h in stopped.iter().filter(|h| **h != 0) { ctx_set_flags(c.as_mut_ptr() as usize); GetThreadContext(*h, c.as_mut_ptr()); }
     stopped
 }
 /// The others stop where they are, for good: what they use is about to go.
@@ -363,10 +383,10 @@ unsafe extern "system" fn watch(main: *mut std::ffi::c_void) -> u32 {
         static mut CTX: Context = Context([0; 1232]);
         #[allow(static_mut_refs)]
         let c = CTX.0.as_mut_ptr() as usize;
-        *((c + 0x30) as *mut u32) = 0x10_0003;
+        ctx_set_flags(c);
         SuspendThread(main);
         let ok = GetThreadContext(main, c as *mut Context) != 0;
-        let at = Place { rip: *((c + 0xf8) as *const usize), rsp: *((c + 0x98) as *const usize) };
+        let at = Place { rip: ctx_ip(c), rsp: ctx_sp(c) };
         // what stands still does not change its stack; nothing it holds is needed to write this down
         if ok { FOREIGN.store(!image().contains(&at.rip) && !code::inside(at.rip), Ordering::Relaxed); last_line(format_args!("no turn of the device for {} seconds, at {at}\n", still / 2)); }
         ResumeThread(main);

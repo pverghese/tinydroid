@@ -11,7 +11,19 @@ fn main() {
         let here = std::env::var("HOST").is_ok_and(|h| h.contains("windows")) && std::env::var("CARGO_CFG_TARGET_ENV").is_ok_and(|e| e == "gnu");
         let made = here && std::process::Command::new("windres").args(["tinydroid.rc", "-O", "coff", "-o", &own]).current_dir(&win).status().is_ok_and(|s| s.success());
         for f in ["rc", "ico", "manifest"] { println!("cargo:rerun-if-changed=win/tinydroid.{f}"); }
-        println!("cargo:rustc-link-arg-bins={}", if made { own } else { format!("{win}/tinydroid.o") });
+        let arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
+        if made {
+            println!("cargo:rustc-link-arg-bins={own}");
+        } else if arch == "x86_64" {
+            println!("cargo:rustc-link-arg-bins={win}/tinydroid.o");
+        } else if arch == "aarch64" {
+            let ok = std::process::Command::new("zig")
+                .args(["rc", "/:auto-includes", "none", "/:output-format", "coff", "/:target", "arm64", "tinydroid.rc", &own])
+                .current_dir(&win)
+                .status()
+                .is_ok_and(|s| s.success());
+            if ok { println!("cargo:rustc-link-arg-bins={own}"); }
+        }
     }
     println!("cargo:rerun-if-env-changed=TINYDROID_OWN");
     let own = std::env::var("TINYDROID_OWN").unwrap_or_default();
